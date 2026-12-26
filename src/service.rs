@@ -1,5 +1,6 @@
 //! What the app does with a request, apart from asking: the grants of
-//! "Allow for 1 Minute", what the prompt shows, and the access log.
+//! "Allow for 1 Minute" (or 10, or 30), what the prompt shows, and the
+//! access log.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,8 +11,64 @@ use crate::access_log::{self, Access, Decision, LogEntry};
 use crate::gate::AccessRequest;
 use crate::reader::Ancestor;
 
-/// How long "Allow for 1 Minute" lasts.
-const GRANT_LENGTH: Duration = Duration::from_secs(60);
+/// How long an "Allow for 1 Minute" lasts: longer with Shift, or Ctrl and
+/// Shift, held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantLength {
+    #[default]
+    OneMinute,
+    TenMinutes,
+    ThirtyMinutes,
+}
+
+impl GrantLength {
+    /// The one these held keys pick. Ctrl alone picks nothing.
+    pub fn held(shift: bool, ctrl: bool) -> GrantLength {
+        match (shift, ctrl) {
+            (true, true) => GrantLength::ThirtyMinutes,
+            (true, false) => GrantLength::TenMinutes,
+            (false, _) => GrantLength::OneMinute,
+        }
+    }
+
+    /// The next longer one, and after the longest, the shortest.
+    pub fn next(self) -> GrantLength {
+        match self {
+            GrantLength::OneMinute => GrantLength::TenMinutes,
+            GrantLength::TenMinutes => GrantLength::ThirtyMinutes,
+            GrantLength::ThirtyMinutes => GrantLength::OneMinute,
+        }
+    }
+
+    fn minutes(self) -> u64 {
+        match self {
+            GrantLength::OneMinute => 1,
+            GrantLength::TenMinutes => 10,
+            GrantLength::ThirtyMinutes => 30,
+        }
+    }
+
+    fn duration(self) -> Duration {
+        Duration::from_secs(self.minutes() * 60)
+    }
+
+    /// As a button says it: "1 Minute", "10 Minutes".
+    pub fn label(self) -> String {
+        match self.minutes() {
+            1 => String::from("1 Minute"),
+            n => format!("{n} Minutes"),
+        }
+    }
+
+    /// As a sentence says it, after "for the next": "minute", "10 minutes".
+    pub fn next_phrase(self) -> String {
+        match self.minutes() {
+            1 => String::from("minute"),
+            n => format!("{n} minutes"),
+        }
+    }
+}
 
 /// An "Allow for 1 Minute": requests for its mapping, for its access or
 /// less, from its process or anything it started, are allowed without
@@ -56,16 +113,16 @@ impl Grants {
         self.0.iter().any(|g| g.covers(request, now))
     }
 
-    /// For a minute, allows what `to` (one of the reader's ancestors) and
+    /// For `length`, allows what `to` (one of the reader's ancestors) and
     /// everything it starts asks of the same file.
-    pub fn give(&mut self, request: &AccessRequest, to: &Ancestor) {
+    pub fn give(&mut self, request: &AccessRequest, to: &Ancestor, length: GrantLength) {
         self.0.push(Grant {
             mapping_id: request.mapping.id,
             source: request.mapping.source.clone(),
             access: request.access,
             pid: to.pid,
             start: to.start,
-            until: Instant::now() + GRANT_LENGTH,
+            until: Instant::now() + length.duration(),
         });
     }
 }
@@ -102,10 +159,10 @@ pub struct GrantChoice {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Answer {
     Allow,
-    /// For a minute, to the reader's parent.
-    AllowMinute,
-    /// For a minute, to the ancestor at this place, one the menu offered.
-    AllowMinuteTo(usize),
+    /// For a while, to the reader's parent.
+    AllowFor(GrantLength),
+    /// For a while, to the ancestor at this place, one the menu offered.
+    AllowForTo(usize, GrantLength),
     Deny,
     TimedOut,
 }
@@ -139,16 +196,16 @@ impl PromptRequest {
 pub fn decide(grants: &mut Grants, request: &AccessRequest, answer: Answer) -> Decision {
     match answer {
         Answer::Allow => Decision::Allowed,
-        Answer::AllowMinute => {
+        Answer::AllowFor(length) => {
             if let Some(parent) = request.reader.ancestors.first() {
-                grants.give(request, parent);
+                grants.give(request, parent, length);
             }
             Decision::Allowed
         }
         // Only one the menu could have offered.
-        Answer::AllowMinuteTo(at) => match request.reader.grant_choices().into_iter().find(|(i, _)| *i == at) {
+        Answer::AllowForTo(at, length) => match request.reader.grant_choices().into_iter().find(|(i, _)| *i == at) {
             Some((_, to)) => {
-                grants.give(request, to);
+                grants.give(request, to, length);
                 Decision::Allowed
             }
             None => Decision::Denied,

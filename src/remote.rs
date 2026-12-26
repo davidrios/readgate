@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use serde::{Deserialize, Serialize};
 
 use crate::server::Question;
-use crate::service::{Answer, GrantChoice};
+use crate::service::{Answer, GrantChoice, GrantLength};
 
 /// Which readgate is listening.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,11 +87,14 @@ pub enum ToServer {
 #[serde(rename_all = "snake_case")]
 pub enum WireAnswer {
     Allow,
-    /// For a minute, to the reader's parent.
-    Minute,
-    /// For a minute, to the ancestor at this place among the choices.
-    MinuteTo {
+    /// For a while, to the reader's parent.
+    AllowFor {
+        length: GrantLength,
+    },
+    /// For a while, to the ancestor at this place among the choices.
+    AllowForTo {
         at: usize,
+        length: GrantLength,
     },
     Deny,
 }
@@ -100,8 +103,8 @@ impl From<WireAnswer> for Answer {
     fn from(answer: WireAnswer) -> Answer {
         match answer {
             WireAnswer::Allow => Answer::Allow,
-            WireAnswer::Minute => Answer::AllowMinute,
-            WireAnswer::MinuteTo { at } => Answer::AllowMinuteTo(at),
+            WireAnswer::AllowFor { length } => Answer::AllowFor(length),
+            WireAnswer::AllowForTo { at, length } => Answer::AllowForTo(at, length),
             WireAnswer::Deny => Answer::Deny,
         }
     }

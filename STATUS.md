@@ -40,6 +40,13 @@ mapping's id and that file's paths; on a writable one, a write and a save
 by rename each asked; a folder mapping at the mount folder itself kept
 another mapping out of that mount, with the clash as the reason.
 
+Longer grants (under a headless sway): the prompt's button changed to 10
+minutes with Shift held and 30 with Ctrl+Shift, and back on release, with
+the button's menu open too. A menu item clicked with Shift held covered a
+read more than a minute later. `readgate attach` did the same in foot, and
+in tmux, which doesn't report held keys, `t` changed the time. Not tried:
+X11, and GNOME's own Wayland session.
+
 From a terminal: `readgate serve` started with no display, mounted, and
 refused a second `serve`; the app refused to start without a display and
 while `serve` ran, and `serve` refused while the app ran. `readgate attach`

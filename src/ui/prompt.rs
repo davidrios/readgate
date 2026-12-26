@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mitsuami::prelude::*;
 
 use crate::server::{Hub, Question};
-use crate::service::{Answer, countdown};
+use crate::service::{Answer, GrantLength, countdown};
 
 /// The prompt's one notification.
 const NOTIFICATION: &str = "request";
@@ -29,6 +29,9 @@ pub struct Prompt {
     showing: Signal<bool>,
     /// Whole seconds left, rounded up.
     remaining: Signal<u64>,
+    /// How long the grant buttons allow for, by the keys held. What they
+    /// say and what they do both come from it.
+    length: Signal<GrantLength>,
     window: NodeRef,
 }
 
@@ -36,7 +39,14 @@ impl Prompt {
     /// Made in the app's scope, which its notification's clicks need to
     /// outlive every window.
     pub fn new() -> Prompt {
-        let prompt = Prompt { asking: signal(None), showing: signal(false), remaining: signal(0), window: node_ref() };
+        let prompt = Prompt {
+            asking: signal(None),
+            showing: signal(false),
+            remaining: signal(0),
+            length: signal(GrantLength::default()),
+            window: node_ref(),
+        };
+        follow_held_keys(prompt.length);
         on_notification_activated(move |id| {
             if id == NOTIFICATION {
                 prompt.show();
@@ -137,23 +147,33 @@ impl Prompt {
         let has_choices = move || request().is_some_and(|r| !r.grant_choices.is_empty());
         let scope = move || {
             let Some(parent) = request().and_then(|r| r.grant) else { return String::new() };
+            let length = self.length.get();
             let mut scope = format!(
-                "Allow for 1 Minute also allows this file to {parent} and whatever it starts, without asking, for \
-                 the next minute."
+                "Allow for {} also allows this file to {parent} and whatever it starts, without asking, for the \
+                 next {}.",
+                length.label(),
+                length.next_phrase()
             );
             if has_choices() {
                 scope.push_str(" Its menu allows it to a program further up instead, past the shells.");
             }
+            if FOLLOWS_HELD_KEYS {
+                scope.push_str(" Hold Shift for 10 minutes, or Ctrl+Shift for 30.");
+            }
             scope
         };
+        let allow_for = move || format!("Allow for {}", self.length.get().label());
+        let grant = move || self.answer(Answer::AllowFor(self.length.get_untracked()));
+        // Without the time, which the button over the menu says: a title
+        // that changes with the keys would close the open menu.
         let choices = move || {
             request()
                 .map(|r| r.grant_choices)
                 .unwrap_or_default()
                 .into_iter()
                 .map(|c| {
-                    MenuItem::new(format!("Allow {} for 1 Minute", c.label))
-                        .on_select(move || self.answer(Answer::AllowMinuteTo(c.at)))
+                    MenuItem::new(format!("Allow {}", c.label))
+                        .on_select(move || self.answer(Answer::AllowForTo(c.at, self.length.get_untracked())))
                 })
                 .collect::<Vec<_>>()
         };
@@ -177,12 +197,10 @@ impl Prompt {
                     // The parent's grant, and, when there are programs
                     // further up, theirs in its menu.
                     <Show when=move || can_grant() && !has_choices()>
-                        <Button @click=move || self.answer(Answer::AllowMinute)>"Allow for 1 Minute"</Button>
+                        <Button @click=grant>{allow_for}</Button>
                     </Show>
                     <Show when=move || can_grant() && has_choices()>
-                        <SplitButton on_click=move || self.answer(Answer::AllowMinute) menu_with=choices>
-                            "Allow for 1 Minute"
-                        </SplitButton>
+                        <SplitButton on_click=grant menu_with=choices>{allow_for}</SplitButton>
                     </Show>
                     <Button @click=move || self.answer(Answer::Allow)>"Allow"</Button>
                 </Row>
@@ -193,3 +211,30 @@ impl Prompt {
         }
     }
 }
+
+/// Whether [`follow_held_keys`] does anything here.
+const FOLLOWS_HELD_KEYS: bool = cfg!(target_os = "linux");
+
+/// Keeps `length` at what the keys held pick. mitsuami has no signal for
+/// held keys, so this asks GDK's keyboard, which follows them while one of
+/// the app's windows has the focus.
+#[cfg(target_os = "linux")]
+fn follow_held_keys(length: Signal<GrantLength>) {
+    use mitsuami::gtk::gtk::gdk::{self, prelude::*};
+
+    let keyboard = gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.keyboard());
+    let Some(keyboard) = keyboard else { return };
+    keyboard.connect_modifier_state_notify(move |keyboard| {
+        let held = keyboard.modifier_state();
+        let picked = GrantLength::held(
+            held.contains(gdk::ModifierType::SHIFT_MASK),
+            held.contains(gdk::ModifierType::CONTROL_MASK),
+        );
+        if length.get_untracked() != picked {
+            length.set(picked);
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn follow_held_keys(_: Signal<GrantLength>) {}

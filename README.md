@@ -66,13 +66,17 @@ Any terminal of yours can answer readgate's questions, over SSH too:
 readgate attach
 ```
 
-It waits, and when a read comes in it rings the terminal's bell and shows
-the question with everything about the reader. Keys answer it: `a`
+It waits, and when a read comes in it rings the terminal's bell and
+shows the question with everything about the reader. Keys answer it: `a`
 allows, `d` or Escape denies, `m` allows for 1 Minute to the reader's
 parent, and `1` to `9` allow for 1 Minute to the programs further up, as
-the button's menu does. `q` detaches and leaves the question up. For the first
-moment a question is up, keys do nothing, so a key meant for the one
-before it can't answer it.
+the button's menu does. Hold Shift with them for 10 minutes, or
+Ctrl+Shift for 30. That takes a terminal with the kitty keyboard
+protocol (kitty, foot, Ghostty, Alacritty, or WezTerm with
+`enable_kitty_keyboard`). In others, and in tmux, `t` changes the time
+instead, for that question. `q` detaches and leaves the question up. For
+the first moment a question is up, keys do nothing, so a key meant for
+the one before it can't answer it.
 
 - The first answer wins, from any attached terminal or the app's window,
   and the others take the question down. A terminal that attaches while a
@@ -191,9 +195,12 @@ process and everything it starts. A program that runs a command in a shell
 for each file it reads (an agent, a build script) gets one prompt, not one
 per command.
 
+- Holding Shift makes it 10 minutes, and Ctrl+Shift 30. The button and the
+  line under it say the time as you hold the keys, and it's what a click on
+  the button or in its menu gives.
 - When there are programs further up the chain, the button is a split
   button, and its menu offers each of them instead, closest first: "Allow
-  claude (pid 51680) for 1 Minute". A program that runs each command in a
+  claude (pid 51680)". A program that runs each command in a
   fresh shell (an agent, `make`) starts a new parent each time, so a grant
   to the parent wouldn't reach its next command; one to the program does.
   The parent is often not a shell: `git` running `ssh`, or `timeout`
@@ -215,7 +222,7 @@ per command.
   so does another file of the same folder mapping.
 - Requests waiting in line behind the prompt are checked when their turn
   comes, so those from the same parent go through too.
-- The log records them as `granted`. A grant lasts until a minute has
+- The log records them as `granted`. A grant lasts until its time has
   passed or readgate quits, whichever comes first.
 - A reader whose parent readgate can't find gets no such button, and one
   with nothing further up to offer gets a plain button.
@@ -325,7 +332,8 @@ runs' answers are in the log file.
 Clicking it, or the question in the tray's menu, opens a window that lists
 the reader's details,
 counts down ("Denies in 1:45"), and offers Deny, Allow for 1 Minute (with
-a line saying which process it covers) and Allow. The window is
+a line saying which process it covers, and 10 or 30 minutes with Shift or
+Ctrl+Shift held) and Allow. The window is
 as tall as what it shows, up to a point, past which the details scroll.
 Its text can be selected and copied: a path, a pid. Allow isn't the
 default button, so pressing Return doesn't allow. When the countdown

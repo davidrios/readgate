@@ -9,13 +9,16 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableFocusChange, EnableFocusChange, Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+    ModifierKeyCode, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::style::{Attribute, Print, SetAttribute};
 use crossterm::terminal::{self, ClearType};
 use crossterm::{cursor, execute, queue};
 
 use crate::remote::{Client, Kind, ToClient, ToServer, WireAnswer, WireQuestion};
-use crate::service::countdown;
+use crate::service::{GrantLength, countdown};
 
 /// How often the countdown is redrawn, and the keyboard checked.
 const TICK: Duration = Duration::from_millis(250);
@@ -53,6 +56,9 @@ pub fn run() -> Result<()> {
 
     let mut screen = Screen::enter()?;
     let mut asking: Option<Asking> = None;
+    // How long the grant keys allow for: by the keys held, or, where the
+    // terminal doesn't report those, picked with `t`.
+    let mut length = GrantLength::default();
     loop {
         loop {
             match received.try_recv() {
@@ -61,7 +67,14 @@ pub fn run() -> Result<()> {
                     asking = Some(Asking { question, deadline, shown: Instant::now() });
                     // Keys pressed before it showed weren't for it.
                     while event::poll(Duration::ZERO)? {
-                        event::read()?;
+                        let event = event::read()?;
+                        if screen.reports_held {
+                            length = held_after(&event).unwrap_or(length);
+                        }
+                    }
+                    // A time picked for another question isn't for this one.
+                    if !screen.reports_held {
+                        length = GrantLength::default();
                     }
                     screen.bell()?;
                 }
@@ -78,11 +91,15 @@ pub fn run() -> Result<()> {
                 Err(mpsc::TryRecvError::Empty) => break,
             }
         }
-        screen.draw(to, asking.as_ref())?;
+        screen.draw(to, asking.as_ref(), length)?;
         if !event::poll(TICK)? {
             continue;
         }
-        let key = match event::read()? {
+        let event = event::read()?;
+        if screen.reports_held {
+            length = held_after(&event).unwrap_or(length);
+        }
+        let key = match event {
             Event::Key(key) => key,
             Event::Resize(..) => {
                 screen.invalidate();
@@ -106,11 +123,15 @@ pub fn run() -> Result<()> {
         let answer = match key.code {
             KeyCode::Char('a') => WireAnswer::Allow,
             KeyCode::Char('d') | KeyCode::Esc => WireAnswer::Deny,
-            KeyCode::Char('m') if q.grant.is_some() => WireAnswer::Minute,
+            KeyCode::Char('m') if q.grant.is_some() => WireAnswer::AllowFor { length },
+            KeyCode::Char('t') if q.grant.is_some() && !screen.reports_held => {
+                length = length.next();
+                continue;
+            }
             KeyCode::Char(c @ '1'..='9') => {
                 let n = c as usize - '1' as usize;
                 match q.grant_choices.get(n) {
-                    Some(choice) => WireAnswer::MinuteTo { at: choice.at },
+                    Some(choice) => WireAnswer::AllowForTo { at: choice.at, length },
                     None => continue,
                 }
             }
@@ -124,18 +145,55 @@ pub fn run() -> Result<()> {
     }
 }
 
+/// What the keys held after `event` pick, if it says which are held.
+fn held_after(event: &Event) -> Option<GrantLength> {
+    let key = match event {
+        Event::Key(key) => key,
+        // Released somewhere else, where this terminal doesn't hear it.
+        Event::FocusLost => return Some(GrantLength::default()),
+        _ => return None,
+    };
+    let mut held = key.modifiers;
+    // A modifier's own release still counts it as held.
+    if key.kind == KeyEventKind::Release {
+        match key.code {
+            KeyCode::Modifier(ModifierKeyCode::LeftShift | ModifierKeyCode::RightShift) => {
+                held.remove(KeyModifiers::SHIFT);
+            }
+            KeyCode::Modifier(ModifierKeyCode::LeftControl | ModifierKeyCode::RightControl) => {
+                held.remove(KeyModifiers::CONTROL);
+            }
+            _ => {}
+        }
+    }
+    Some(GrantLength::held(held.contains(KeyModifiers::SHIFT), held.contains(KeyModifiers::CONTROL)))
+}
+
 /// The terminal in raw mode on its alternate screen, given back as it was
 /// when dropped.
 struct Screen {
     /// What was drawn last, so an unchanged frame isn't drawn again.
     last: Vec<u8>,
+    /// The terminal reports Shift and Ctrl by themselves, and with any
+    /// key (the kitty keyboard protocol). Others send Shift+1 as whatever
+    /// the layout has there, and Ctrl+Shift+M as Return.
+    reports_held: bool,
 }
 
 impl Screen {
     fn enter() -> Result<Screen> {
         terminal::enable_raw_mode()?;
         execute!(std::io::stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
-        Ok(Screen { last: Vec::new() })
+        // Made first, so an error past here still gives the terminal back.
+        let mut screen = Screen { last: Vec::new(), reports_held: false };
+        if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+            let flags = KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
+            screen.reports_held = true;
+            execute!(std::io::stdout(), PushKeyboardEnhancementFlags(flags), EnableFocusChange)?;
+        }
+        Ok(screen)
     }
 
     fn bell(&self) -> Result<()> {
@@ -145,7 +203,7 @@ impl Screen {
         Ok(())
     }
 
-    fn draw(&mut self, to: &str, asking: Option<&Asking>) -> Result<()> {
+    fn draw(&mut self, to: &str, asking: Option<&Asking>, length: GrantLength) -> Result<()> {
         let (width, height) = terminal::size()?;
         let (width, height) = (usize::from(width.max(20)), usize::from(height.max(5)));
         let mut out = Vec::new();
@@ -168,11 +226,19 @@ impl Screen {
         let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
 
         let mut keys = vec![String::from("[a] Allow   [d] Deny")];
+        let time = length.label();
         if let Some(parent) = &q.grant {
-            keys.push(format!("[m] Allow {parent} for 1 Minute"));
+            keys.push(format!("[m] Allow {parent} for {time}"));
         }
         for (n, choice) in q.grant_choices.iter().take(9).enumerate() {
-            keys.push(format!("[{}] Allow {} for 1 Minute", n + 1, choice.label));
+            keys.push(format!("[{}] Allow {} for {time}", n + 1, choice.label));
+        }
+        if q.grant.is_some() {
+            keys.push(if self.reports_held {
+                String::from("Hold Shift for 10 minutes, or Ctrl+Shift for 30")
+            } else {
+                format!("[t] Change the time to {}", length.next().label())
+            });
         }
         keys.push(String::from("[q] Detach, leaving the question to the others"));
 
@@ -239,6 +305,9 @@ fn plain(text: &str) -> String {
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        if self.reports_held {
+            let _ = execute!(std::io::stdout(), PopKeyboardEnhancementFlags, DisableFocusChange);
+        }
         let _ = execute!(std::io::stdout(), cursor::Show, terminal::LeaveAlternateScreen);
         let _ = terminal::disable_raw_mode();
     }
