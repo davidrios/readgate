@@ -460,10 +460,6 @@ read it with `jq` while readgate runs.
 
 ## Building
 
-readgate needs mitsuami 2.4.0, for the tray and one instance per session.
-Until 2.4.0 is on crates.io, it builds against a local checkout of mitsuami
-next to this one (`../mitsuami`).
-
 readgate is distributed as a binary, so every dependency is pinned to an
 exact version.
 
